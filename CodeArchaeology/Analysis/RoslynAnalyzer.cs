@@ -73,10 +73,13 @@ public class RoslynAnalyzer : IAnalyzer
         result.Nodes.AddRange(mergedNodes);
 
         // 3단계: 수집된 타입 목록 확정 후 엣지 추출 (내부 타입끼리만)
-        var knownTypeNames = result.Nodes.Select(n => n.Name).ToHashSet();
+        // 단순 이름 → FullName 매핑 (동일 이름이 여러 네임스페이스에 있으면 첫 번째 FullName 사용 — SemanticModel 없이는 최선)
+        var nameToFullName = result.Nodes
+            .GroupBy(n => n.Name)
+            .ToDictionary(g => g.Key, g => g.First().FullName);
         foreach (var walker in walkers)
         {
-            result.Edges.AddRange(walker.GetEdges(knownTypeNames));
+            result.Edges.AddRange(walker.GetEdges(nameToFullName));
         }
 
         return result;
@@ -87,15 +90,15 @@ internal class TypeWalker : CSharpSyntaxWalker
 {
     private readonly string _filePath;
     private string _currentNamespace = string.Empty;
-    private string? _currentClassName;
+    private string? _currentTypeFullName;
 
     public List<TypeNode> Nodes { get; } = new();
 
-    // 엣지 추출을 위해 클래스 선언 노드를 보관
-    private readonly List<ClassDeclarationSyntax> _classDeclarations = new();
+    // 엣지 추출을 위해 (소스 FullName, 클래스 선언) 쌍 보관
+    private readonly List<(string SourceFullName, ClassDeclarationSyntax Syntax)> _classDeclarations = new();
 
-    // 필드 의존성: (클래스명, 필드타입명) 쌍
-    private readonly List<(string ClassName, string FieldTypeName)> _fieldDependencies = new();
+    // 필드 의존성: (소스 FullName, 필드타입 단순이름) 쌍
+    private readonly List<(string SourceFullName, string FieldTypeName)> _fieldDependencies = new();
 
     public TypeWalker(string filePath)
     {
@@ -134,15 +137,18 @@ internal class TypeWalker : CSharpSyntaxWalker
                 .ToList()
         });
 
-        _classDeclarations.Add(node);
-        _currentClassName = node.Identifier.Text;
+        var fullName = string.IsNullOrEmpty(_currentNamespace)
+            ? node.Identifier.Text
+            : $"{_currentNamespace}.{node.Identifier.Text}";
+        _classDeclarations.Add((fullName, node));
+        _currentTypeFullName = fullName;
         base.VisitClassDeclaration(node);
-        _currentClassName = null;
+        _currentTypeFullName = null;
     }
 
     public override void VisitFieldDeclaration(FieldDeclarationSyntax node)
     {
-        if (_currentClassName == null)
+        if (_currentTypeFullName == null)
         {
             base.VisitFieldDeclaration(node);
             return;
@@ -151,7 +157,7 @@ internal class TypeWalker : CSharpSyntaxWalker
         var typeName = ExtractTypeName(node.Declaration.Type);
         if (typeName != null)
         {
-            _fieldDependencies.Add((_currentClassName, typeName));
+            _fieldDependencies.Add((_currentTypeFullName, typeName));
         }
 
         base.VisitFieldDeclaration(node);
@@ -179,14 +185,12 @@ internal class TypeWalker : CSharpSyntaxWalker
         };
     }
 
-    public IEnumerable<DependencyEdge> GetEdges(HashSet<string> knownTypeNames)
+    public IEnumerable<DependencyEdge> GetEdges(Dictionary<string, string> nameToFullName)
     {
-        // 상속/인터페이스 엣지
-        foreach (var classNode in _classDeclarations)
+        // 상속/인터페이스 엣지 — Source/Target 모두 FullName 사용
+        foreach (var (sourceFullName, classNode) in _classDeclarations)
         {
             if (classNode.BaseList == null) continue;
-
-            var sourceName = classNode.Identifier.Text;
 
             foreach (var baseType in classNode.BaseList.Types)
             {
@@ -197,7 +201,7 @@ internal class TypeWalker : CSharpSyntaxWalker
                     _ => null
                 };
 
-                if (targetName == null || !knownTypeNames.Contains(targetName)) continue;
+                if (targetName == null || !nameToFullName.TryGetValue(targetName, out var targetFullName)) continue;
 
                 // 대상이 interface면 InterfaceImpl, 아니면 Inheritance
                 var edgeType = targetName.StartsWith("I") && char.IsUpper(targetName.ElementAtOrDefault(1))
@@ -206,8 +210,8 @@ internal class TypeWalker : CSharpSyntaxWalker
 
                 yield return new DependencyEdge
                 {
-                    Source = sourceName,
-                    Target = targetName,
+                    Source = sourceFullName,
+                    Target = targetFullName,
                     Type = edgeType
                 };
             }
@@ -215,18 +219,18 @@ internal class TypeWalker : CSharpSyntaxWalker
 
         // 필드 의존성 엣지 (내부 타입끼리만, 자기 자신 제외, 중복 제거)
         var seen = new HashSet<(string, string)>();
-        foreach (var (className, fieldTypeName) in _fieldDependencies)
+        foreach (var (sourceFullName, fieldTypeName) in _fieldDependencies)
         {
-            if (!knownTypeNames.Contains(fieldTypeName)) continue;
-            if (className == fieldTypeName) continue;
+            if (!nameToFullName.TryGetValue(fieldTypeName, out var targetFullName)) continue;
+            if (sourceFullName == targetFullName) continue;
 
-            var pair = (className, fieldTypeName);
+            var pair = (sourceFullName, targetFullName);
             if (!seen.Add(pair)) continue;
 
             yield return new DependencyEdge
             {
-                Source = className,
-                Target = fieldTypeName,
+                Source = sourceFullName,
+                Target = targetFullName,
                 Type = EdgeType.FieldDependency
             };
         }
@@ -263,9 +267,11 @@ internal class TypeWalker : CSharpSyntaxWalker
                 .Select(m => m.Identifier.Text).ToList()
         });
 
-        _currentClassName = node.Identifier.Text;
+        _currentTypeFullName = string.IsNullOrEmpty(_currentNamespace)
+            ? node.Identifier.Text
+            : $"{_currentNamespace}.{node.Identifier.Text}";
         base.VisitStructDeclaration(node);
-        _currentClassName = null;
+        _currentTypeFullName = null;
     }
 
     public override void VisitRecordDeclaration(RecordDeclarationSyntax node)
@@ -284,9 +290,11 @@ internal class TypeWalker : CSharpSyntaxWalker
                 .Select(m => m.Identifier.Text).ToList()
         });
 
-        _currentClassName = node.Identifier.Text;
+        _currentTypeFullName = string.IsNullOrEmpty(_currentNamespace)
+            ? node.Identifier.Text
+            : $"{_currentNamespace}.{node.Identifier.Text}";
         base.VisitRecordDeclaration(node);
-        _currentClassName = null;
+        _currentTypeFullName = null;
     }
 
     public override void VisitEnumDeclaration(EnumDeclarationSyntax node)

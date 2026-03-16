@@ -266,9 +266,9 @@ public partial class MainForm : Form
         var filtered = new Models.AnalysisResult();
         filtered.Nodes.AddRange(_analysisResult.Nodes.Where(n => selectedNs.Contains(n.Namespace)));
 
-        var filteredNames = filtered.Nodes.Select(n => n.Name).ToHashSet();
+        var filteredFullNames = filtered.Nodes.Select(n => n.FullName).ToHashSet();
         filtered.Edges.AddRange(_analysisResult.Edges.Where(e =>
-            filteredNames.Contains(e.Source) && filteredNames.Contains(e.Target)));
+            filteredFullNames.Contains(e.Source) && filteredFullNames.Contains(e.Target)));
 
         RebuildGraph(filtered);
     }
@@ -479,14 +479,14 @@ public partial class MainForm : Form
             if (typeNode != null)
             {
                 // 같은 노드 재클릭 → 포커스 해제
-                if (_focusNodeId == typeNode.Name)
+                if (_focusNodeId == typeNode.FullName)
                 {
                     _focusNodeId = string.Empty;
                     ClearClassInfo();
                 }
                 else
                 {
-                    _focusNodeId = typeNode.Name;
+                    _focusNodeId = typeNode.FullName;
                     ShowClassInfo(typeNode);
                 }
                 btnImpact.Enabled = !string.IsNullOrEmpty(_focusNodeId) || !string.IsNullOrEmpty(_impactRootId);
@@ -526,15 +526,15 @@ public partial class MainForm : Form
         lblInfoMethodsVal.Text = FormatCountLabel(false, node.MethodCount);
 
         var deps = _analysisResult!.Edges
-            .Where(e => e.Source == node.Name)
+            .Where(e => e.Source == node.FullName)
             .Select(e => e.Target)
             .Distinct()
             .ToList();
         lblInfoDepsVal.Text = deps.Count == 0 ? "—" : string.Join(", ", deps);
 
         // Dependency Metrics
-        var ca = _analysisResult.Edges.Count(e => e.Target == node.Name);
-        var ce = _analysisResult.Edges.Count(e => e.Source == node.Name);
+        var ca = _analysisResult.Edges.Count(e => e.Target == node.FullName);
+        var ce = _analysisResult.Edges.Count(e => e.Source == node.FullName);
         var instability = (ca + ce) == 0 ? 0.0 : (double)ce / (ca + ce);
 
         lblMetricCaVal.Text   = ca.ToString();

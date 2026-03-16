@@ -9,21 +9,21 @@ public static class CycleDetector
 {
     public static HashSet<(string Source, string Target)> FindCycleEdges(AnalysisResult result)
     {
-        // 인접 리스트 구성 (방향 그래프)
-        var adj = result.Nodes.ToDictionary(n => n.Name, _ => new List<string>());
+        // 인접 리스트 구성 (방향 그래프) — FullName을 키로 사용하여 동일 이름 타입 충돌 방지
+        var adj = result.Nodes.ToDictionary(n => n.FullName, _ => new List<string>());
         foreach (var edge in result.Edges)
         {
             if (adj.ContainsKey(edge.Source) && adj.ContainsKey(edge.Target))
                 adj[edge.Source].Add(edge.Target);
         }
 
-        var color  = result.Nodes.ToDictionary(n => n.Name, _ => 0); // 0=white, 1=gray, 2=black
+        var color  = result.Nodes.ToDictionary(n => n.FullName, _ => 0); // 0=white, 1=gray, 2=black
         var cycleEdges = new HashSet<(string, string)>();
 
         foreach (var node in result.Nodes)
         {
-            if (color[node.Name] == 0)
-                Dfs(node.Name, adj, color, cycleEdges);
+            if (color[node.FullName] == 0)
+                Dfs(node.FullName, adj, color, cycleEdges);
         }
 
         return cycleEdges;

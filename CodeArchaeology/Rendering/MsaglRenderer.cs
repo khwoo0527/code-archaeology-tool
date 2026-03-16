@@ -55,10 +55,6 @@ public class MsaglRenderer
         // 그래프 배경 다크 처리
         graph.Attr.BackgroundColor = DarkBg;
 
-        var nameToFullName = result.Nodes
-            .GroupBy(n => n.Name)
-            .ToDictionary(g => g.Key, g => g.First().FullName);
-
         var hasSearch   = !string.IsNullOrWhiteSpace(searchQuery);
         var hasFocus    = !string.IsNullOrWhiteSpace(focusNodeId);
         var hasImpact   = !string.IsNullOrWhiteSpace(impactRootId);
@@ -73,8 +69,8 @@ public class MsaglRenderer
         {
             foreach (var node in result.Nodes)
             {
-                var ca = result.Edges.Count(e => e.Target == node.Name);
-                var ce = result.Edges.Count(e => e.Source == node.Name);
+                var ca = result.Edges.Count(e => e.Target == node.FullName);
+                var ce = result.Edges.Count(e => e.Source == node.FullName);
                 var instability = (ca + ce) == 0 ? 0.0 : (double)ce / (ca + ce);
                 smellMetrics[node.Name] = (ca, ce, instability);
             }
@@ -128,8 +124,8 @@ public class MsaglRenderer
             // 영향 분석 모드가 활성이면 영향 노드 우선 처리
             if (hasImpact)
             {
-                var isRoot   = node.Name == impactRootId;
-                var isImpact = impactSet.Contains(node.Name);
+                var isRoot   = node.FullName == impactRootId;
+                var isImpact = impactSet.Contains(node.FullName);
 
                 dn.Label.FontSize = 10;
                 dn.Attr.Shape     = node.Kind == TypeKind.Interface ? Shape.Ellipse : Shape.Box;
@@ -160,14 +156,14 @@ public class MsaglRenderer
             var isMatch = (!hasSearch ||
                 node.Name.Contains(searchQuery, StringComparison.OrdinalIgnoreCase) ||
                 node.FullName.Contains(searchQuery, StringComparison.OrdinalIgnoreCase))
-                && (!hasFocus || focusSet.Contains(node.Name));
+                && (!hasFocus || focusSet.Contains(node.FullName));
 
             if (isMatch)
             {
                 dn.Label.FontColor = NodeText;
                 dn.Label.FontSize = 10;
 
-                var inCycle = cycleNodes.Contains(node.Name);
+                var inCycle = cycleNodes.Contains(node.FullName);
 
                 dn.Attr.LineWidth = inCycle ? 2.5 : 1.5;
 
@@ -222,10 +218,7 @@ public class MsaglRenderer
 
         foreach (var edge in result.Edges)
         {
-            if (!nameToFullName.TryGetValue(edge.Source, out var sourceId)) continue;
-            if (!nameToFullName.TryGetValue(edge.Target, out var targetId)) continue;
-
-            var de = graph.AddEdge(sourceId, targetId);
+            var de = graph.AddEdge(edge.Source, edge.Target);
 
             // 영향 분석 모드: 영향 경로 엣지 강조, 나머지 dim
             if (hasImpact)
