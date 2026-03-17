@@ -17,5 +17,5 @@ public interface IAnalyzer
     /// 분석 결과 — Nodes(타입 목록), Edges(의존성 목록), Errors(파싱 실패 파일 목록) 포함.
     /// 일부 파일에서 파싱 오류가 발생해도 나머지 파일은 계속 분석된다.
     /// </returns>
-    AnalysisResult Analyze(IReadOnlyList<string> filePaths);
+    AnalysisResult Analyze(IReadOnlyList<string> filePaths, IProgress<(int Current, int Total)>? progress = null);
 }

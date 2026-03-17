@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Threading;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using CodeArchaeology.Models;
@@ -17,41 +19,55 @@ namespace CodeArchaeology.Analysis;
 public class RoslynAnalyzer : IAnalyzer
 {
     /// <inheritdoc/>
-    public AnalysisResult Analyze(IReadOnlyList<string> filePaths)
+    public AnalysisResult Analyze(IReadOnlyList<string> filePaths, IProgress<(int Current, int Total)>? progress = null)
     {
-        var result = new AnalysisResult();
-        var walkers = new List<TypeWalker>();
+        var result  = new AnalysisResult();
+        var total   = filePaths.Count;
+        var current = 0;
 
-        // 1단계: 모든 파일에서 노드(타입) 수집
-        foreach (var filePath in filePaths)
+        // 스레드 안전 컬렉션 — 병렬 파싱 결과 수집
+        var walkerBag = new System.Collections.Concurrent.ConcurrentBag<TypeWalker>();
+        var errorBag  = new System.Collections.Concurrent.ConcurrentBag<string>();
+        var nodeBag   = new System.Collections.Concurrent.ConcurrentBag<TypeNode>();
+
+        // 1단계: 모든 파일에서 노드(타입) 수집 — CPU 코어 수만큼 병렬 파싱
+        Parallel.ForEach(filePaths,
+            new ParallelOptions { MaxDegreeOfParallelism = Environment.ProcessorCount },
+            filePath =>
         {
             try
             {
                 var code = File.ReadAllText(filePath);
                 var tree = CSharpSyntaxTree.ParseText(code);
 
-                // 문법 오류가 있어도 파싱 가능한 범위까지 분석 (Roslyn 특성)
-                // 단, 에러 파일은 Errors 리스트에 기록하여 StatusBar에 표시
                 var diagnostics = tree.GetDiagnostics()
                     .Where(d => d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error)
                     .ToList();
 
                 if (diagnostics.Count > 0)
-                {
-                    result.Errors.Add($"{Path.GetFileName(filePath)}: 문법 오류 {diagnostics.Count}건");
-                }
+                    errorBag.Add($"{Path.GetFileName(filePath)}: 문법 오류 {diagnostics.Count}건");
 
-                var root = tree.GetCompilationUnitRoot();
+                var root   = tree.GetCompilationUnitRoot();
                 var walker = new TypeWalker(filePath);
                 walker.Visit(root);
-                walkers.Add(walker);
-                result.Nodes.AddRange(walker.Nodes);
+                walkerBag.Add(walker);
+                foreach (var node in walker.Nodes)
+                    nodeBag.Add(node);
             }
             catch (Exception ex)
             {
-                result.Errors.Add($"{Path.GetFileName(filePath)}: {ex.Message}");
+                errorBag.Add($"{Path.GetFileName(filePath)}: {ex.Message}");
             }
-        }
+            finally
+            {
+                progress?.Report((Interlocked.Increment(ref current), total));
+            }
+        });
+
+        // 병렬 수집 결과를 result로 집계
+        result.Errors.AddRange(errorBag);
+        result.Nodes.AddRange(nodeBag);
+        var walkers = walkerBag.ToList();
 
         // 2단계: partial class 병합 — 동일 FullName 노드를 하나로 합산
         // (FieldCount/MethodCount는 파일별 선언 합계, FilePath는 첫 번째 파일 기준)
@@ -73,7 +89,6 @@ public class RoslynAnalyzer : IAnalyzer
         result.Nodes.AddRange(mergedNodes);
 
         // 3단계: 수집된 타입 목록 확정 후 엣지 추출 (내부 타입끼리만)
-        // 단순 이름 → FullName 매핑 (동일 이름이 여러 네임스페이스에 있으면 첫 번째 FullName 사용 — SemanticModel 없이는 최선)
         var nameToFullName = result.Nodes
             .GroupBy(n => n.Name)
             .ToDictionary(g => g.Key, g => g.First().FullName);

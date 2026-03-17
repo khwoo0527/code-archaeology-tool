@@ -9,6 +9,7 @@ public partial class MainForm : Form
     private string _focusNodeId    = string.Empty;
     private Models.AnalysisResult? _analysisResult;
     private Microsoft.Msagl.GraphViewerGdi.GViewer? _gViewer;
+    private CancellationTokenSource _rebuildCts = new();
 
     public MainForm()
     {
@@ -87,8 +88,17 @@ public partial class MainForm : Form
 
     private async Task RunAnalysisAsync(string folderPath)
     {
-        SetStatus($"분석 중... ({Path.GetFileName(folderPath)})");
+        SetStatus($"파일 스캔 중...");
         Cursor = Cursors.WaitCursor;
+        progressBar.Value   = 0;
+        progressBar.Visible = true;
+
+        var progress = new Progress<(int Current, int Total)>(p =>
+        {
+            progressBar.Maximum = p.Total;
+            progressBar.Value   = p.Current;
+            SetStatus($"분석 중... {p.Current}/{p.Total}");
+        });
 
         try
         {
@@ -97,23 +107,27 @@ public partial class MainForm : Form
                 IFolderScanner scanner = new Analysis.FolderScanner();
                 IAnalyzer analyzer = new Analysis.RoslynAnalyzer();
                 var csFiles = scanner.GetCsFiles(folderPath);
-                return (analyzer.Analyze(csFiles), csFiles);
+                return (analyzer.Analyze(csFiles, progress), csFiles);
             });
 
             _analysisResult = result;
 
+            progressBar.Visible = false;
             PopulateNamespaceFilter();
             PopulateErrorLog();
-            RebuildGraph(_analysisResult);
+            await RebuildGraphAsync(_analysisResult);
 
             var classCount = result.Nodes.Count(n => n.Kind == Models.TypeKind.Class);
             var interfaceCount = result.Nodes.Count(n => n.Kind == Models.TypeKind.Interface);
-            SetStatus($"분석 완료 — 클래스: {classCount}개 | 인터페이스: {interfaceCount}개 | .cs 파일: {files.Count}개");
+            var totalNodes = result.Nodes.Count;
+            var limitNote  = totalNodes > MaxDisplayNodes ? $" | ⚠ 표시: {MaxDisplayNodes}/{totalNodes} (네임스페이스 필터로 범위 좁히기)" : string.Empty;
+            SetStatus($"분석 완료 — 클래스: {classCount}개 | 인터페이스: {interfaceCount}개 | .cs 파일: {files.Count}개{limitNote}");
             lblError.Text = result.Errors.Count > 0 ? $"⚠ 에러: {result.Errors.Count}개" : string.Empty;
             lblFolderPath.Text = folderPath;
         }
         catch (Exception ex)
         {
+            progressBar.Visible = false;
             SetStatus($"분석 실패: {ex.Message}");
         }
         finally
@@ -254,7 +268,7 @@ public partial class MainForm : Form
         BeginInvoke(RebuildGraphFiltered);
     }
 
-    private void RebuildGraphFiltered()
+    private async void RebuildGraphFiltered()
     {
         if (_analysisResult == null) return;
 
@@ -270,7 +284,7 @@ public partial class MainForm : Form
         filtered.Edges.AddRange(_analysisResult.Edges.Where(e =>
             filteredFullNames.Contains(e.Source) && filteredFullNames.Contains(e.Target)));
 
-        RebuildGraph(filtered);
+        await RebuildGraphAsync(filtered);
     }
 
     // ── Error Log ────────────────────────────────────────────────────────
@@ -363,18 +377,65 @@ public partial class MainForm : Form
 
     // ── Graph Rebuild ────────────────────────────────────────────────────
 
-    private void RebuildGraph(Models.AnalysisResult result)
+    private const int MaxDisplayNodes = 200;
+
+    private async Task RebuildGraphAsync(Models.AnalysisResult result)
     {
-        // 리빌드 전 줌/오프셋 저장 → 리빌드 후 복원
+        // 노드 수 상한 적용 — 초과 시 네임스페이스 필터로 드릴다운 유도
+        Models.AnalysisResult displayResult = result;
+        if (result.Nodes.Count > MaxDisplayNodes)
+        {
+            var limited = new Models.AnalysisResult();
+            limited.Nodes.AddRange(result.Nodes.Take(MaxDisplayNodes));
+            limited.Errors.AddRange(result.Errors);
+            var limitedFullNames = limited.Nodes.Select(n => n.FullName).ToHashSet();
+            limited.Edges.AddRange(result.Edges.Where(e =>
+                limitedFullNames.Contains(e.Source) && limitedFullNames.Contains(e.Target)));
+            displayResult = limited;
+        }
+
+        // 이전 렌더링 취소 후 새 토큰 발급
+        _rebuildCts.Cancel();
+        _rebuildCts.Dispose();
+        _rebuildCts = new CancellationTokenSource();
+        var ct = _rebuildCts.Token;
+
         var savedZoom = _gViewer?.ZoomF ?? 0;
 
-        var renderer = new Rendering.MsaglRenderer();
-        _gViewer = renderer.BuildViewer(result, _currentSearch, _focusNodeId, _impactRootId, _impactSet, _codeSmellMode);
-        _gViewer.ToolBarIsVisible = false;
-        _gViewer.MouseDown  += gViewer_MouseDown;
-        _gViewer.MouseClick += gViewer_MouseClick;
-        _gViewer.MouseMove  += gViewer_MouseMove;
+        SetStatus("그래프 렌더링 중...");
+        progressBar.Style   = ProgressBarStyle.Marquee;
+        progressBar.Visible = true;
+        Cursor = Cursors.WaitCursor;
 
+        // MSAGL 레이아웃 계산(CPU 집약)을 백그라운드에서 실행 — Graph 객체는 WinForms와 무관
+        var renderer = new Rendering.MsaglRenderer();
+        Microsoft.Msagl.Drawing.Graph graph;
+        try
+        {
+            graph = await Task.Run(
+                () => renderer.BuildGraph(displayResult, _currentSearch, _focusNodeId, _impactRootId, _impactSet, _codeSmellMode),
+                ct);
+        }
+        catch (OperationCanceledException)
+        {
+            return; // 더 최신 렌더링 요청이 있으므로 결과 버림
+        }
+
+        if (ct.IsCancellationRequested) return;
+
+        // GViewer 생성은 반드시 UI 스레드에서 — 레이아웃은 이미 계산 완료이므로 빠름
+        var newViewer = renderer.CreateViewer(graph);
+
+        progressBar.Visible = false;
+        progressBar.Style   = ProgressBarStyle.Continuous;
+        Cursor = Cursors.Default;
+
+        newViewer.ToolBarIsVisible = false;
+        newViewer.MouseDown  += gViewer_MouseDown;
+        newViewer.MouseClick += gViewer_MouseClick;
+        newViewer.MouseMove  += gViewer_MouseMove;
+
+        _gViewer = newViewer;
         pnlGraph.Controls.Clear();
         pnlGraph.Controls.Add(_gViewer);
 
@@ -383,7 +444,6 @@ public partial class MainForm : Form
         pnlLegend.Visible = true;
         pnlLegend.BringToFront();
 
-        // Controls.Clear() 후 재추가 필요
         btnPanMode.Location = new Point(12, 12);
         pnlGraph.Controls.Add(btnPanMode);
         btnPanMode.Visible = true;
@@ -400,11 +460,9 @@ public partial class MainForm : Form
         btnCodeSmell.Visible = true;
         btnCodeSmell.BringToFront();
 
-        // 줌 복원 (0이면 최초 로드 — 기본값 유지)
         if (savedZoom > 0)
             _gViewer.ZoomF = savedZoom;
 
-        // GViewer가 패널에 추가된 후 pan 상태 복원
         ApplyPanMode(_panToggled);
         UpdatePanButton();
         UpdateImpactButton();

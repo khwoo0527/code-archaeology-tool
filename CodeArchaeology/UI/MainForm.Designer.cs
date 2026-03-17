@@ -107,13 +107,21 @@ partial class MainForm
             ForeColor = Color.FromArgb(255, 220, 100),
             TextAlign = System.Drawing.ContentAlignment.MiddleLeft
         };
+        progressBar = new ToolStripProgressBar
+        {
+            Width   = 160,
+            Minimum = 0,
+            Maximum = 100,
+            Visible = false,
+            Style   = ProgressBarStyle.Continuous
+        };
         var lblSpring = new ToolStripStatusLabel(string.Empty) { Spring = true };
         lblFolderPath = new ToolStripStatusLabel(string.Empty)
         {
             ForeColor = Color.FromArgb(200, 235, 255),
             TextAlign = System.Drawing.ContentAlignment.MiddleRight
         };
-        statusStrip.Items.AddRange(new ToolStripItem[] { lblStatus, lblError, lblSpring, lblFolderPath });
+        statusStrip.Items.AddRange(new ToolStripItem[] { lblStatus, lblError, progressBar, lblSpring, lblFolderPath });
 
         // ── SplitContainer 외부 (Left | Rest) ────────────────────────────
         splitOuter = new SplitContainer
@@ -497,6 +505,7 @@ partial class MainForm
     private ToolStripStatusLabel lblStatus;
     private ToolStripStatusLabel lblError;
     private ToolStripStatusLabel lblFolderPath;
+    private ToolStripProgressBar progressBar;
     private ToolStripTextBox txtSearch;
     private Button btnPanMode;
     private Button btnImpact;
